@@ -47,6 +47,26 @@ def local_snapshot(root):
     return hashlib.sha256(data).hexdigest(), data
 
 
+def github_snapshot(url):
+    match = re.fullmatch(r"https://github\.com/([\w-]+/[\w.-]+)/?", url, re.ASCII)
+    if not match or match[1].split("/")[1] in (".", ".."):
+        raise ValueError("Expected https://github.com/owner/repo")
+    repo = match[1].removesuffix(".git")
+    with urlopen(f"https://api.github.com/repos/{repo}/commits/HEAD", timeout=20) as response:
+        revision = json.loads(response.read(8 * 1024 * 1024))["sha"]
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Invalid commit")
+
+    def download():
+        with urlopen(f"https://codeload.github.com/{repo}/tar.gz/{revision}", timeout=30) as response:
+            data = response.read(LIMIT + 1)
+        if len(data) > LIMIT:
+            raise ValueError("Archive exceeds 64 MiB")
+        return data
+
+    return revision, download
+
+
 def validate(raw):
     if len(raw) > 1024 * 1024:
         raise ValueError("Report too large")
@@ -106,15 +126,22 @@ def scan(source, revision, data):
 
 def main():
     parser = argparse.ArgumentParser(prog="gitguard")
-    parser.add_argument("command", choices=["scan-skill"])
+    parser.add_argument("command", choices=["scan-skill", "scan"])
     parser.add_argument("source")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     result = dict(source=args.source, verdict="Incomplete", complete=False, findings=[])
     try:
-        revision, snapshot = local_snapshot(Path(args.source))
+        if args.command == "scan":
+            revision, download = github_snapshot(args.source)
+            result["scope"] = "GitHub source archive"
+        else:
+            revision, snapshot = local_snapshot(Path(args.source))
+            def download():
+                return snapshot
+
         result["revision"] = revision
-        report, cached = scan(args.source, revision, lambda: snapshot)
+        report, cached = scan(args.source, revision, download)
         result.update(report, cached=cached)
         if report["complete"]:
             result["verdict"] = "Review required" if report["findings"] else "No findings"
