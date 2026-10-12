@@ -22,7 +22,7 @@ MAX_BYTES = 64 * 1024 * 1024
 def unpack(root):
     total = 0
     files = []
-    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
         for member in archive:
             if member.isdir():
                 continue
