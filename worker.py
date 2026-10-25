@@ -86,5 +86,9 @@ if __name__ == "__main__":
     directory.mkdir()
     paths = unpack(directory)
     hits, omitted, finished = scan(directory, paths)
-    print(json.dumps(dict(findings=hits, files=len(paths), skipped=omitted,
-                          complete=finished and bool(paths) and not omitted)))
+    report = dict(findings=hits, files=len(paths), skipped=omitted,
+                  complete=finished and bool(paths) and not omitted)
+    while len(json.dumps(report)) >= 1024 * 1024:
+        report["complete"] = False
+        del hits[len(hits) // 2:]
+    print(json.dumps(report))

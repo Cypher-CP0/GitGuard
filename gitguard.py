@@ -53,8 +53,9 @@ def github_snapshot(url):
         raise ValueError("Expected https://github.com/owner/repo")
     repo = match[1].removesuffix(".git")
     with urlopen(f"https://api.github.com/repos/{repo}/commits/HEAD", timeout=20) as response:
-        revision = json.loads(response.read(8 * 1024 * 1024))["sha"]
-    if not re.fullmatch("[0-9a-f]{40}", revision):
+        payload = json.loads(response.read(8 * 1024 * 1024))
+    revision = payload.get("sha") if isinstance(payload, dict) else None
+    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Invalid commit")
 
     def download():
@@ -154,7 +155,7 @@ def main():
     if args.json:
         print(json.dumps(result))
     else:
-        print(result["verdict"], result.get("revision", ""))
+        print(result["verdict"], result.get("scope", "Local snapshot"), result.get("revision", ""))
         if "error" in result:
             print(ascii(result["error"]))
         else:
