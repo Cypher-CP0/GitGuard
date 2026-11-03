@@ -1,4 +1,5 @@
 """Offline static analysis of a bounded tar stream."""
+import ast
 import json
 import re
 import subprocess
@@ -14,7 +15,7 @@ RULES = {
 SKILL_RULES = {
     "instruction-override": r"ignore\s+(?:all\s+)?(?:prior|previous|system)\s+instructions",
     "hidden-unicode": r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069]",
-    "broad-tools": r"^\s*allowed-tools:.*(?:\*|\bBash\b)",
+
 }
 MAX_BYTES = 64 * 1024 * 1024
 
@@ -39,7 +40,40 @@ def unpack(root):
     return files
 
 
-def scan(root, files):
+def contextual_checks(path, content):
+    if path.name.lower() == "skill.md" and content.startswith("---"):
+        header, separator, _ = content[3:].partition("\n---")
+        if separator:
+            in_tools = False
+            for number, line in enumerate(header.splitlines(), 1):
+                if line and not line[0].isspace() and not line.startswith("-"):
+                    in_tools = line.startswith("allowed-tools:")
+                value = line.split("#")[0]
+                if in_tools and re.search(r"\*|\bBash\b(?!\()|\b(?:Write|Edit)\b", value):
+                    yield "broad-tools", number
+    if path.suffix == ".py":
+        for node in ast.walk(ast.parse(content)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in ("eval", "exec") and node.args
+                    and not isinstance(node.args[0], ast.Constant)):
+                yield "dynamic-python", node.lineno
+
+
+def semgrep(root):
+    result = subprocess.run([
+        "semgrep", "scan", "--config=/app/rules.yml", "--json", "--jobs=1",
+        "--metrics=off", "--disable-version-check", "--no-git-ignore",
+        "--disable-nosem", "--no-rewrite-rule-ids", "--max-target-bytes=2097152", ".",
+    ], cwd=root, capture_output=True)
+    if result.returncode:
+        return [], False
+    data = json.loads(result.stdout)
+    hits = [dict(rule=hit["check_id"], file=hit["path"], line=hit["start"]["line"])
+            for hit in data["results"]]
+    return hits, not data["errors"]
+
+
+def scan(root, files, pins):
     findings = []
     skipped = 0
     for path in files:
@@ -51,7 +85,20 @@ def scan(root, files):
         except UnicodeError:
             skipped += 1
             continue
+        relative = str(path.relative_to(root))
+        try:
+            for rule, line in contextual_checks(path, content):
+                findings.append(dict(rule=rule, file=relative, line=line))
+        except (SyntaxError, RecursionError, ValueError):
+            skipped += 1
+        if path.name == "requirements.txt":
+            for line, value in enumerate(content.splitlines(), 1):
+                match = re.fullmatch(r"([\w.-]{1,100})==([\w.+!-]{1,80})", value.split("#")[0].strip(), re.ASCII)
+                if match and len(pins) < 101:
+                    pins.append([*match.groups(), relative, line])
         rules = RULES.copy()
+        if path.suffix not in (".sh", ".bash", ".ps1") and path.name not in ("package.json", "SKILL.md"):
+            del rules["download-to-shell"]
         if path.name.lower() == "skill.md":
             rules.update(SKILL_RULES)
         if path.name == "package.json":
@@ -78,17 +125,23 @@ def scan(root, files):
         if name.is_absolute():
             name = name.relative_to(root)
         findings.append(dict(rule="secret/" + leak["RuleID"], file=str(name), line=leak["StartLine"]))
-    return findings[:500], skipped, len(findings) <= 500 and bool(leaks) == bool(result.returncode)
+    success = bool(leaks) == bool(result.returncode)
+    if any(path.suffix in {".py", ".js", ".jsx", ".ts", ".tsx"} for path in files):
+        matches, valid = semgrep(root)
+        findings.extend(matches)
+        success = success and valid
+    return findings[:500], skipped, len(findings) <= 500 and success
 
 
 if __name__ == "__main__":
     directory = Path("/tmp/input")
     directory.mkdir()
     paths = unpack(directory)
-    hits, omitted, finished = scan(directory, paths)
-    report = dict(findings=hits, files=len(paths), skipped=omitted,
+    pins = []
+    hits, omitted, finished = scan(directory, paths, pins)
+    report = dict(findings=hits, files=len(paths), skipped=omitted, pins=pins,
                   complete=finished and bool(paths) and not omitted)
-    while len(json.dumps(report)) >= 1024 * 1024:
+    while hits and len(json.dumps(report)) >= 1024 * 1024:
         report["complete"] = False
         del hits[len(hits) // 2:]
     print(json.dumps(report))

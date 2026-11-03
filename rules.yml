@@ -1,0 +1,15 @@
+rules:
+  - id: unverified-tls
+    languages: [python]
+    severity: WARNING
+    message: Review disabled certificate verification.
+    pattern: requests.$METHOD(..., verify=False, ...)
+  - id: shell-process
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Review dynamic shell input.
+    patterns:
+      - pattern: child_process.exec($CMD, ...)
+      - metavariable-regex:
+          metavariable: $CMD
+          regex: '^[a-zA-Z_]'
