@@ -15,7 +15,9 @@ from pathlib import Path
 from urllib.request import urlopen
 
 LIMIT = 64 * 1024 * 1024
-IMAGE = "gitguard-worker:1"
+from analysis_rules import check_advisories, describe
+
+IMAGE = "gitguard-worker:2"
 
 
 def local_snapshot(root):
@@ -72,7 +74,15 @@ def validate(raw):
     if len(raw) > 1024 * 1024:
         raise ValueError("Report too large")
     report = json.loads(raw)
-    if (not isinstance(report, dict) or set(report) != {"files", "skipped", "complete", "findings"}
+    if not isinstance(report, dict) or not isinstance(report.get("pins"), list) or len(report["pins"]) > 101:
+        raise ValueError("Invalid dependencies")
+    for pin in report["pins"]:
+        if (not isinstance(pin, list) or len(pin) != 4 or type(pin[3]) is not int
+                or not all(isinstance(value, str) for value in pin[:3])
+                or not re.fullmatch(r"[\w.-]{1,100}", pin[0], re.ASCII)
+                or not re.fullmatch(r"[\w.+!-]{1,80}", pin[1], re.ASCII)):
+            raise ValueError("Invalid dependency")
+    if (set(report) != {"files", "skipped", "complete", "findings", "pins"}
             or type(report["complete"]) is not bool
             or any(type(report[k]) is not int for k in ("files", "skipped"))
             or not 0 <= report["skipped"] <= report["files"] <= 5000
@@ -130,6 +140,7 @@ def main():
     parser.add_argument("command", choices=["scan-skill", "scan"])
     parser.add_argument("source")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--osv", action="store_true", help="Send exact PyPI pins to OSV")
     args = parser.parse_args()
     result = dict(source=args.source, verdict="Incomplete", complete=False, findings=[])
     try:
@@ -143,14 +154,23 @@ def main():
 
         result["revision"] = revision
         report, cached = scan(args.source, revision, download)
-        result.update(report, cached=cached)
+        pins = report.pop("pins")
+        result["pinned_dependencies"] = len(pins)
+        if args.osv:
+            try:
+                check_advisories(report, pins)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                result["error"] = "OSV check incomplete. Check connectivity and exact PyPI pins (1–100)."
+                report["complete"] = False
+        report["findings"] = [describe(item) for item in report["findings"]]
+        result.update(report, cached=cached, osv=args.osv)
         if report["complete"]:
             result["verdict"] = "Review required" if report["findings"] else "No findings"
     except subprocess.CalledProcessError:
-        result["error"] = "Start Docker and build gitguard-worker:1"
+        result["error"] = "Start Docker and build gitguard-worker:2"
     except subprocess.TimeoutExpired:
         result["error"] = "Docker timed out"
-    except (OSError, ValueError, sqlite3.Error, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, tarfile.TarError) as error:
         result["error"] = str(error)
     if args.json:
         print(json.dumps(result))
@@ -161,7 +181,7 @@ def main():
         else:
             print("Files:", result["files"], "Skipped:", result["skipped"], "Cached:", result["cached"])
         for hit in result["findings"]:
-            print(f"{ascii(hit['file'])}:{hit['line']} {ascii(hit['rule'])}")
+            print(f"{hit['severity']} {ascii(hit['file'])}:{hit['line']} {ascii(hit['rule'])}", hit["explanation"])
     return 2 if not result["complete"] else int(bool(result["findings"]))
 
 

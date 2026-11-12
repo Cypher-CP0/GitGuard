@@ -12,7 +12,7 @@ Check a public GitHub snapshot or a local Claude skill before you use it. GitGua
 Start Docker Desktop in Linux container mode. From the repository root with Python 3.11 or later, run the following in PowerShell.
 
 ```powershell
-docker build -t gitguard-worker:1 .
+docker build -t gitguard-worker:2 .
 python gitguard.py scan https://github.com/octocat/Hello-World
 python gitguard.py scan-skill .\my-skill --json
 ```
