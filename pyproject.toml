@@ -4,11 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gitguard"
-version = "0.2.0"
+version = "0.3.0"
+dependencies = ["rich>=13,<16"]
 requires-python = ">=3.11"
 
 [project.scripts]
 gitguard = "gitguard:main"
 
 [tool.setuptools]
-py-modules = ["gitguard", "analysis_rules"]
+py-modules = ["gitguard", "analysis_rules", "reporting"]

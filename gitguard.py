@@ -4,6 +4,9 @@ import hashlib
 import io
 import json
 import os
+import reporting
+from rich.console import Console
+
 import re
 import sqlite3
 import stat
@@ -120,10 +123,9 @@ def scan(source, revision, data):
         ["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE],
         stderr=subprocess.PIPE, timeout=15, text=True,
     ).strip()
-    base = Path(os.getenv("LOCALAPPDATA") or Path.home() / ".cache") / "gitguard"
-    base.mkdir(exist_ok=True, parents=True)
+    # The worker image ID includes its rule versions.
     key = json.dumps([source, revision, image, 1])
-    with closing(sqlite3.connect(base / "reports.db")) as db:
+    with closing(reporting.database()) as db:
         db.execute("CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, body TEXT)")
         row = db.execute("SELECT body FROM reports WHERE id=?", (key,)).fetchone()
         if row:
@@ -135,35 +137,29 @@ def scan(source, revision, data):
         return report, False
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="gitguard")
-    parser.add_argument("command", choices=["scan-skill", "scan"])
-    parser.add_argument("source")
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument("--osv", action="store_true", help="Send exact PyPI pins to OSV")
-    args = parser.parse_args()
-    result = dict(source=args.source, verdict="Incomplete", complete=False, findings=[])
+def run_scan(command, source, osv=False):
+    result = dict(source=source, verdict="Incomplete", complete=False, findings=[])
     try:
-        if args.command == "scan":
-            revision, download = github_snapshot(args.source)
+        if command == "scan":
+            revision, download = github_snapshot(source)
             result["scope"] = "GitHub source archive"
         else:
-            revision, snapshot = local_snapshot(Path(args.source))
+            revision, snapshot = local_snapshot(Path(source))
             def download():
                 return snapshot
 
         result["revision"] = revision
-        report, cached = scan(args.source, revision, download)
+        report, cached = scan(source, revision, download)
         pins = report.pop("pins")
         result["pinned_dependencies"] = len(pins)
-        if args.osv:
+        if osv:
             try:
                 check_advisories(report, pins)
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 result["error"] = "OSV check incomplete. Check connectivity and exact PyPI pins (1–100)."
                 report["complete"] = False
         report["findings"] = [describe(item) for item in report["findings"]]
-        result.update(report, cached=cached, osv=args.osv)
+        result.update(report, cached=cached, osv=osv)
         if report["complete"]:
             result["verdict"] = "Review required" if report["findings"] else "No findings"
     except subprocess.CalledProcessError:
@@ -172,16 +168,49 @@ def main():
         result["error"] = "Docker timed out"
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, tarfile.TarError) as error:
         result["error"] = str(error)
+    return reporting.record(result)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="gitguard")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("scan", "scan-skill"):
+        sub = commands.add_parser(name)
+        sub.add_argument("source")
+        sub.add_argument("--osv", action="store_true", help="Send exact PyPI pins to OSV")
+        sub.add_argument("--html", type=Path)
+        sub.add_argument("--json", action="store_true")
+    commands.add_parser("history")
+    compare = commands.add_parser("compare")
+    compare.add_argument("before")
+    compare.add_argument("after")
+    args = parser.parse_args()
+    try:
+        if args.command == "history":
+            for entry in reporting.list_scans():
+                print(entry["scan_id"], entry["created"], entry["verdict"], ascii(entry["source"]))
+            return 0
+        if args.command == "compare":
+            print(json.dumps(reporting.compare(args.before, args.after), indent=2))
+            return 0
+        console = Console(stderr=True)
+        if console.is_terminal and not args.json:
+            with console.status("Scanning snapshot..."):
+                result = run_scan(args.command, args.source, args.osv)
+        else:
+            result = run_scan(args.command, args.source, args.osv)
+        if args.html:
+            reporting.write_html(result, args.html)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        if getattr(args, "json", False):
+            print(json.dumps({"complete": False, "error": str(error)}))
+        else:
+            print(ascii(str(error)))
+        return 2
     if args.json:
         print(json.dumps(result))
     else:
-        print(result["verdict"], result.get("scope", "Local snapshot"), result.get("revision", ""))
-        if "error" in result:
-            print(ascii(result["error"]))
-        else:
-            print("Files:", result["files"], "Skipped:", result["skipped"], "Cached:", result["cached"])
-        for hit in result["findings"]:
-            print(f"{hit['severity']} {ascii(hit['file'])}:{hit['line']} {ascii(hit['rule'])}", hit["explanation"])
+        reporting.display(result)
     return 2 if not result["complete"] else int(bool(result["findings"]))
 
 
