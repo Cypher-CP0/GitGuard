@@ -1,5 +1,7 @@
 # GitGuard
 
+[![Tests](https://github.com/Cypher-CP0/GitGuard/actions/workflows/tests.yml/badge.svg)](https://github.com/Cypher-CP0/GitGuard/actions/workflows/tests.yml)
+
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-tested-0078D4)
 ![Docker](https://img.shields.io/badge/Docker-Linux%20containers-2496ED?logo=docker&logoColor=white)
@@ -12,12 +14,21 @@ Check a public GitHub snapshot or a local Claude skill before you use it. GitGua
 Start Docker Desktop in Linux container mode. From the repository root with Python 3.11 or later, run the following in PowerShell.
 
 ```powershell
+python -m pip install .
 docker build -t gitguard-worker:2 .
 python gitguard.py scan https://github.com/octocat/Hello-World
 python gitguard.py scan-skill .\my-skill --json
 ```
 
 Replace `.\my-skill` with your skill directory. To install the `gitguard` command in your current Python environment, run `python -m pip install .`. Rebuild the image after changing the worker or rules.
+
+## Review a scan
+
+Use `gitguard scan-skill .\my-skill --html review.html` to save a standalone report to a new file. Run `gitguard history` for the 20 most recent runs and `gitguard compare BEFORE_ID AFTER_ID` for added and removed findings. Comparison matches path, line and rule, so moving a line can produce two changes. Each run, including incomplete runs, is recorded locally.
+
+Python AST checks identify nonliteral evaluation. Local Semgrep rules check Python TLS verification and JavaScript or TypeScript shell calls. Findings include severity and an explanation.
+
+Add `--osv` to query OSV from the host. This sends package names and versions for up to 100 exact PyPI pins in requirements.txt. Other formats and version ranges are outside this check. Advisory queries run again on cache hits. The local cache includes package metadata. Exported reports include paths and source names.
 
 ## Reading a result
 
