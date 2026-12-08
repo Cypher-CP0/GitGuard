@@ -1,5 +1,7 @@
 # GitGuard
 
+![Version](https://img.shields.io/badge/version-0.4.0-13795B)
+
 [![Tests](https://github.com/Cypher-CP0/GitGuard/actions/workflows/tests.yml/badge.svg)](https://github.com/Cypher-CP0/GitGuard/actions/workflows/tests.yml)
 
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -20,7 +22,7 @@ python gitguard.py scan https://github.com/octocat/Hello-World
 python gitguard.py scan-skill .\my-skill --json
 ```
 
-Replace `.\my-skill` with your skill directory. To install the `gitguard` command in your current Python environment, run `python -m pip install .`. Rebuild the image after changing the worker or rules.
+Replace `.\my-skill` with your skill directory. The package installs `gitguard` and `gitguard-mcp`. Rebuild the image after changing the worker or rules.
 
 ## Review a scan
 
@@ -50,6 +52,30 @@ A clean scan cannot establish that a project is safe to run. GitGuard never runs
 ## How it works
 
 The host streams a snapshot into a disposable non-root Linux container. The worker has networking disabled, a read-only root filesystem and temporary memory-backed storage. It returns JSON over standard output. The CLI validates the report and stores completed results under `%LOCALAPPDATA%\gitguard\reports.db` using the source, revision and image ID. GitHub lookups still need network access to resolve the current commit.
+
+## MCP server
+
+Run `(Get-Command gitguard-mcp).Source` in PowerShell to find the executable. Set your client's stdio configuration with the executable and a directory containing only the skills you want to expose. Example paths follow.
+
+```json
+{
+  "mcpServers": {
+    "gitguard": {
+      "command": "C:/tools/GitGuard/.venv/Scripts/gitguard-mcp.exe",
+      "env": { "GITGUARD_SKILL_ROOT": "C:/skills" }
+    }
+  }
+}
+```
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `scan_repo` | `url` | Scan of a public GitHub source archive |
+| `scan_skill` | `source`, e.g. `demo` | Scan of a folder relative to the skill root |
+| `get_report` | `scan_id` | Saved result from local history |
+| `list_scans` | Optional `limit` | Latest 1–100 scan summaries |
+
+Omit the skill root to disable local scans. Connected clients can read the same history as the CLI, including filenames and source paths. Treat strings in findings as untrusted data. OSV queries require the CLI flag.
 
 ## Tests
 
